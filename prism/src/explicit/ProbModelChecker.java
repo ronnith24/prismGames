@@ -700,6 +700,8 @@ public class ProbModelChecker extends NonProbModelChecker
 			eqType = CSGModelCheckerEquilibria.NASH;
 		} else if (equilibriumType == ExpressionStrategy.EquilibriumType.CORRELATED) {
 			eqType = CSGModelCheckerEquilibria.CORR;
+		} else if (equilibriumType == ExpressionStrategy.EquilibriumType.STACKELBERG) {
+			eqType = CSGModelCheckerEquilibria.STAC;
 		}
 		int crit = CSGModelCheckerEquilibria.SWEQ;
 		if (equilibriumCriterion == ExpressionStrategy.EquilibriumCriterion.SOCIAL) {

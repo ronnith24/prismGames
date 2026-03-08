@@ -106,6 +106,8 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 	protected CSGSupportEnumeration nlpSupportEnumeration;
 	/** Solver for correlated equilibria */
 	protected CSGCorrelated ceSolver;
+	/** Solver for Stackelberg Equilibria **/
+	protected CSGStackelberg seSolver;
 	/** Name of the SMT solver */
 	protected String smtSolver;
 	/** Whether to check for the assumption for equilibria model checking */	
@@ -115,6 +117,7 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 	public static final int CORR = 2;
 	public static final int SWEQ = 3;
 	public static final int FAIR = 4;
+	public static final int STAC = 5;
 
 	/** Different status for SMT equilibria computation */
 	public enum CSGResultStatus {
@@ -172,6 +175,9 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 //					default: throw new PrismException("Unsupported solver for correlated equilibria computation");
 //				}
 				break;
+			case STAC:
+				seSolver = new CSGStackelbergZ3();
+				name = seSolver.getSolverName();
 			default: {
 				switch (smtSolver) {
 					case "Z3":
@@ -195,6 +201,7 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 	 * @throws PrismException
 	 */
 	public void buildCoalitions(CSG<Double> csg, List<Coalition> coalitions) throws PrismException {
+		System.err.println("DEBUG");
 		if (coalitions == null || coalitions.isEmpty())
 			throw new PrismException("Coalitions must not be empty");
 		int c, p, all;
@@ -2290,6 +2297,25 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 					equilibrium = stepCorrelatedEquilibria(csg, null, mmap, strats, val, s, min, crit);
 				break;
 			}
+			case STAC : {
+				System.err.println("(Ronnith) Doing Stackelberg eq calculation");
+				if (rew) {
+					equilibria = stepStackelbergEquilibria(csg, rewards.get(0), rewards.get(1), mmap, strats, val, s, min);
+				}
+				else {
+					equilibria = stepStackelbergEquilibria(csg, null, null, mmap, strats, val, s, min);
+				}
+				switch (crit) {
+					case FAIR : {
+						equilibrium = fair(equilibria, strats, min);
+						break;
+					}
+					default : {
+						equilibrium = swne(equilibria, strats, min);
+					}
+				}
+				break;
+			}
 			default : {
 				if (rew) {
 					equilibria = stepNashEquilibria(csg, rewards.get(0), rewards.get(1), mmap, strats, val, s, min);
@@ -2309,6 +2335,222 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 			}
 		}
 		return equilibrium;
+	}
+
+	/**
+	 * Computes Stackelberg equilibria for a bimatrix game.
+	 * 
+	 * @param csg
+	 * @param csgRewards1
+	 * @param csgRewards2
+	 * @param mmap
+	 * @param strats
+	 * @param val
+	 * @param s
+	 * @param min
+	 * @return
+	 * @throws PrismException
+	 */
+	public double[][] stepStackelbergEquilibria(CSG<Double> csg, CSGRewards<Double> csgRewards1, CSGRewards<Double> csgRewards2, List<Map<Integer, BitSet>> mmap,
+									 List<List<Map<BitSet, Double>>> strats, double[][] val, int s, boolean min) throws PrismException {
+		ArrayList<ArrayList<Integer>> nmap;
+	    ArrayList<ArrayList<ArrayList<Double>>> bmgame;
+
+	    double[][] valLeader;
+	    double[][] valFollower;
+	    double[][] result;
+
+	    int nrows, ncols;
+
+	    mmap = new ArrayList<>();
+	    nmap = new ArrayList<>();
+
+	    for (int p = 0; p < 2; p++) {
+	        mmap.add(p, new HashMap<>());
+	        nmap.add(p, new ArrayList<>());
+	    }
+
+	    // Build bimatrix game (Player 0 = leader, Player 1 = follower)
+	    bmgame = buildBimatrixGame(
+	            csg, csgRewards1, csgRewards2,
+	            mmap, nmap, val, s, min);
+
+	    nrows = bmgame.get(0).size();
+	    ncols = bmgame.get(0).get(0).size();
+
+	    valLeader = new double[nrows][ncols];
+	    valFollower = new double[nrows][ncols];
+
+	    for (int r = 0; r < nrows; r++) {
+	        for (int c = 0; c < ncols; c++) {
+	            valLeader[r][c] = bmgame.get(0).get(r).get(c);
+	            valFollower[r][c] = bmgame.get(1).get(r).get(c);
+	        }
+	    }
+
+	    /*
+	     * ===============================
+	     * CASE 1: Both players have choices
+	     * ===============================
+	     */
+	    if (nrows > 1 && ncols > 1) {
+
+	        seSolver.update(nrows, ncols, valLeader, valFollower);
+	        seSolver.computeEquilibria();
+
+	        StackelbergResult se = seSolver.getResult();
+	        int neq = se.size();
+
+	        result = new double[neq][2];
+
+	        for (int e = 0; e < neq; e++) {
+
+	            result[e][0] = se.leaderPayoffs.get(e);
+	            result[e][1] = se.followerPayoffs.get(e);
+
+	            if (genStrat) {
+
+	                ArrayList<Map<BitSet, Double>> eqstrat = new ArrayList<>();
+
+	                // --- Leader mixed strategy ---
+	                Map<BitSet, Double> leaderStrat = new HashMap<>();
+	                double[] strat = se.leaderStrategies.get(e);
+
+	                for (int r = 0; r < strat.length; r++) {
+	                    if (strat[r] > 0.0) {
+	                        leaderStrat.put(
+	                                mmap.get(0).get(nmap.get(0).get(r)),
+	                                strat[r]);
+	                    }
+	                }
+
+	                // --- Follower pure action ---
+	                Map<BitSet, Double> followerStrat = new HashMap<>();
+	                int followerAction = se.followerActions.get(e);
+
+	                followerStrat.put(
+	                        mmap.get(1).get(nmap.get(1).get(followerAction)),
+	                        1.0);
+
+	                eqstrat.add(0, leaderStrat);
+	                eqstrat.add(1, followerStrat);
+
+	                strats.add(e, eqstrat);
+	            }
+	        }
+
+	        addStateRewards(result, csgRewards1, csgRewards2, s, min);
+	    }
+
+	    /*
+	     * ===============================
+	     * CASE 2: Degenerate cases
+	     * ===============================
+	     */
+	    else {
+
+	        double leaderPayoff;
+	        double followerPayoff;
+
+	        Map<BitSet, Double> leaderStrat = null;
+	        Map<BitSet, Double> followerStrat = null;
+
+	        if (genStrat) {
+	            leaderStrat = new HashMap<>();
+	            followerStrat = new HashMap<>();
+	        }
+
+	        // Only leader has choices
+	        if (nrows > 1 && ncols == 1) {
+
+	            leaderPayoff = Double.NEGATIVE_INFINITY;
+	            followerPayoff = 0.0;
+
+	            for (int r = 0; r < nrows; r++) {
+	                double lp = valLeader[r][0];
+
+	                if (lp > leaderPayoff) {
+	                    leaderPayoff = lp;
+	                    followerPayoff = valFollower[r][0];
+
+	                    if (genStrat) {
+	                        leaderStrat.clear();
+	                        leaderStrat.put(
+	                                mmap.get(0).get(nmap.get(0).get(r)),
+	                                1.0);
+	                    }
+	                }
+	            }
+
+	            if (genStrat) {
+	                followerStrat.put(
+	                        mmap.get(1).get(nmap.get(1).get(0)),
+	                        1.0);
+	            }
+	        }
+
+	        // Only follower has choices
+	        else if (nrows == 1 && ncols > 1) {
+
+	            int bestCol = 0;
+	            double bestFollowerVal = Double.NEGATIVE_INFINITY;
+
+	            for (int c = 0; c < ncols; c++) {
+
+	                double fp = valFollower[0][c];
+
+	                if (fp > bestFollowerVal) {
+	                    bestFollowerVal = fp;
+	                    bestCol = c;
+	                }
+	            }
+
+	            leaderPayoff = valLeader[0][bestCol];
+	            followerPayoff = valFollower[0][bestCol];
+
+	            if (genStrat) {
+	                leaderStrat.put(
+	                        mmap.get(0).get(nmap.get(0).get(0)),
+	                        1.0);
+
+	                followerStrat.put(
+	                        mmap.get(1).get(nmap.get(1).get(bestCol)),
+	                        1.0);
+	            }
+	        }
+
+	        // 1x1 matrix
+	        else {
+
+	            leaderPayoff = valLeader[0][0];
+	            followerPayoff = valFollower[0][0];
+
+	            if (genStrat) {
+	                leaderStrat.put(
+	                        mmap.get(0).get(nmap.get(0).get(0)),
+	                        1.0);
+
+	                followerStrat.put(
+	                        mmap.get(1).get(nmap.get(1).get(0)),
+	                        1.0);
+	            }
+	        }
+
+	        result = new double[1][2];
+	        result[0][0] = leaderPayoff;
+	        result[0][1] = followerPayoff;
+
+	        if (genStrat) {
+	            ArrayList<Map<BitSet, Double>> eqstrat = new ArrayList<>();
+	            eqstrat.add(0, leaderStrat);
+	            eqstrat.add(1, followerStrat);
+	            strats.add(0, eqstrat);
+	        }
+
+	        addStateRewards(result, csgRewards1, csgRewards2, s, min);
+	    }
+
+	    return result;
 	}
 	
 	/**
@@ -2349,6 +2591,7 @@ public class CSGModelCheckerEquilibria extends CSGModelChecker
 		ncols = bmgame.get(0).get(0).size();
 		val1s = new double[nrows][ncols];
 		val2s = new double[nrows][ncols];
+
 
 		/*
 		// --- Uncomment to print matrices ---

@@ -66,7 +66,7 @@ public class ExpressionStrategy extends Expression
 	/** Equilibrium type */
 	protected EquilibriumType equilibriumType;
 
-	public enum EquilibriumType { NASH, CORRELATED };
+	public enum EquilibriumType { NASH, CORRELATED, STACKELBERG};
 
 	/** Equilibrium optimality criterion */
 	protected EquilibriumCriterion equilibriumCriterion;
@@ -173,6 +173,10 @@ public class ExpressionStrategy extends Expression
 			else if (option instanceof ExpressionIdent &&
 					((ExpressionIdent) option).getName().equals("correlated") || ((ExpressionIdent) option).getName().equals("corr")) {
 				equilibriumType = EquilibriumType.CORRELATED;
+			}
+			else if (option instanceof ExpressionIdent &&
+					((ExpressionIdent) option).getName().equals("stackelberg") || ((ExpressionIdent) option).getName().equals("stac")) {
+				equilibriumType = EquilibriumType.STACKELBERG;
 			}
 			else if (option instanceof ExpressionIdent &&
 					((ExpressionIdent) option).getName().equals("social")) {
